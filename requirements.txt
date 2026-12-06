@@ -1,0 +1,4 @@
+streamlit>=1.64,<2
+ipython>=8,<10
+openpyxl>=3.1,<4
+tomli>=2,<3; python_version < "3.11"

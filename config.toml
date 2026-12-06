@@ -1,0 +1,44 @@
+# Единственный файл настроек HDFS Monitor.
+
+[hdfs]
+root = "hdfs://arnsdpsbx/user/team/my_team/u_team"
+command_timeout = 300
+# true — встроенные демонстрационные данные, false — реальный HDFS и Excel.
+test_mode = true
+
+[analysis]
+# Файл строго меньше этого размера считается small file.
+small_file_threshold_mb = 128
+# 1 = имя проекта — первый каталог непосредственно под hdfs.root.
+project_path_level = 1
+# 0 = ёмкость не задана: показывается только занятый объём без общего процента.
+folder_capacity_gb = 1000
+# Границы возрастных групп файлов в днях.
+age_buckets_days = [30, 90, 180, 365]
+# Количество наиболее частых расширений в таблице; остальные попадут в «Другие».
+extension_top_n = 15
+
+[users]
+excel_path = "data/users.xlsx"
+sheet_name = "Пользователи"
+id_column = "user_id"
+name_column = "name"
+header_row = 1
+# Используйте, если числовые ID в Excel нужно дополнить ведущими нулями.
+id_width = 0
+
+[display]
+page_title = "HDFS Monitor"
+refresh_seconds = 300
+default_theme = "light"
+table_height = 520
+
+[alerts]
+# Только графические сообщения внутри интерфейса.
+enabled = true
+folder_fill_percent = 85
+# Общее допустимое количество small files во всей контролируемой папке.
+small_files_count = 100000
+project_share_percent = 50
+# 0 — предупреждать при появлении хотя бы одного ID, которого нет в Excel.
+unknown_users_count = 0
