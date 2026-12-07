@@ -11,6 +11,7 @@ from .models import (
     AgeSummary,
     DashboardSnapshot,
     ExtensionSummary,
+    FileAgeDetail,
     FileRecord,
     ProjectSummary,
     UserSummary,
@@ -46,6 +47,7 @@ def aggregate_records(
     user_names: dict[str, str],
 ) -> DashboardSnapshot:
     threshold = config.analysis.small_file_threshold_bytes
+    replication_factor = config.analysis.replication_factor
     width = config.users.id_width
     user_stats: dict[str, dict[str, int]] = defaultdict(
         lambda: {"small": 0, "files": 0, "bytes": 0}
@@ -68,20 +70,22 @@ def aggregate_records(
     now = datetime.now()
     total_bytes = 0
     small_files = 0
+    file_ages: list[FileAgeDetail] = []
     for record in records:
         owner_id = normalize_user_id(record.owner_id, width) or "(нет owner)"
         is_small = record.size_bytes < threshold
-        total_bytes += record.size_bytes
+        replicated_bytes = record.size_bytes * replication_factor
+        total_bytes += replicated_bytes
         small_files += int(is_small)
 
         user = user_stats[owner_id]
         user["files"] += 1
-        user["bytes"] += record.size_bytes
+        user["bytes"] += replicated_bytes
         user["small"] += int(is_small)
 
         project = project_stats[record.project]
         project["files"] = int(project["files"]) + 1
-        project["bytes"] = int(project["bytes"]) + record.size_bytes
+        project["bytes"] = int(project["bytes"]) + replicated_bytes
         project["small"] = int(project["small"]) + int(is_small)
         project_users = project["users"]
         assert isinstance(project_users, set)
@@ -95,13 +99,26 @@ def aggregate_records(
         )
         age = age_stats[age_label]
         age["files"] += 1
-        age["bytes"] += record.size_bytes
+        age["bytes"] += replicated_bytes
         age["small"] += int(is_small)
+
+        file_ages.append(
+            FileAgeDetail(
+                path=record.path,
+                project=record.project,
+                owner_id=owner_id,
+                user_name=normalized_names.get(owner_id, "Не найден в Excel"),
+                modified_at=record.modified_at,
+                age_days=_file_age_days(record.modified_at, now),
+                is_small=is_small,
+                total_bytes=replicated_bytes,
+            )
+        )
 
         extension = PurePosixPath(record.path).suffix.casefold() or "(без расширения)"
         extension_data = extension_stats[extension]
         extension_data["files"] += 1
-        extension_data["bytes"] += record.size_bytes
+        extension_data["bytes"] += replicated_bytes
         extension_data["small"] += int(is_small)
 
     unknown = tuple(
@@ -127,6 +144,11 @@ def aggregate_records(
             (
                 ProjectSummary(
                     project=project,
+                    owner_ids=tuple(sorted(stats["users"])),  # type: ignore[arg-type]
+                    owner_names=tuple(
+                        normalized_names.get(owner_id, "Не найден в Excel")
+                        for owner_id in sorted(stats["users"])  # type: ignore[arg-type]
+                    ),
                     small_files=int(stats["small"]),
                     all_files=int(stats["files"]),
                     total_bytes=int(stats["bytes"]),
@@ -135,11 +157,15 @@ def aggregate_records(
                         if total_bytes
                         else 0.0
                     ),
-                    users=len(stats["users"]),  # type: ignore[arg-type]
+                    small_share_percent=(
+                        int(stats["small"]) / small_files * 100
+                        if small_files
+                        else 0.0
+                    ),
                 )
                 for project, stats in project_stats.items()
             ),
-            key=lambda item: (-item.total_bytes, item.project.casefold()),
+            key=lambda item: (-item.small_files, -item.all_files, item.project.casefold()),
         )
     )
     ages = tuple(
@@ -166,6 +192,17 @@ def aggregate_records(
         unknown_users=unknown,
         users=users,
         projects=projects,
+        file_ages=tuple(
+            sorted(
+                file_ages,
+                key=lambda item: (
+                    item.age_days is None,
+                    -(item.age_days or 0),
+                    item.project.casefold(),
+                    item.path.casefold(),
+                ),
+            )
+        ),
         ages=ages,
         extensions=extensions,
         files_without_date=age_stats["Дата неизвестна"]["files"],
@@ -198,6 +235,13 @@ def _age_label(
         if age_days <= boundary:
             return labels[index]
     return labels[-2]
+
+
+def _file_age_days(modified_at: datetime | None, now: datetime) -> int | None:
+    if modified_at is None:
+        return None
+    comparable = modified_at.replace(tzinfo=None)
+    return max((now - comparable).days, 0)
 
 
 def _extension_summaries(

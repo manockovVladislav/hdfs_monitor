@@ -9,6 +9,8 @@ test_mode = true
 [analysis]
 # Файл строго меньше этого размера считается small file.
 small_file_threshold_mb = 128
+# Физический объём учитывает две HDFS-реплики каждого файла.
+replication_factor = 2
 # 1 = имя проекта — первый каталог непосредственно под hdfs.root.
 project_path_level = 1
 # 0 = ёмкость не задана: показывается только занятый объём без общего процента.
@@ -39,6 +41,5 @@ enabled = true
 folder_fill_percent = 85
 # Общее допустимое количество small files во всей контролируемой папке.
 small_files_count = 100000
-project_share_percent = 50
 # 0 — предупреждать при появлении хотя бы одного ID, которого нет в Excel.
 unknown_users_count = 0

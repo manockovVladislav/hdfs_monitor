@@ -27,11 +27,25 @@ class UserSummary:
 @dataclass(frozen=True, slots=True)
 class ProjectSummary:
     project: str
+    owner_ids: tuple[str, ...]
+    owner_names: tuple[str, ...]
     small_files: int
     all_files: int
     total_bytes: int
     share_percent: float
-    users: int
+    small_share_percent: float
+
+
+@dataclass(frozen=True, slots=True)
+class FileAgeDetail:
+    path: str
+    project: str
+    owner_id: str
+    user_name: str
+    modified_at: datetime | None
+    age_days: int | None
+    is_small: bool
+    total_bytes: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +76,7 @@ class DashboardSnapshot:
     unknown_users: tuple[str, ...]
     users: tuple[UserSummary, ...]
     projects: tuple[ProjectSummary, ...]
+    file_ages: tuple[FileAgeDetail, ...]
     ages: tuple[AgeSummary, ...]
     extensions: tuple[ExtensionSummary, ...]
     files_without_date: int

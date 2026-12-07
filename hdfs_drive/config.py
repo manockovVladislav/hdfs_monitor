@@ -28,6 +28,7 @@ class HdfsConfig:
 @dataclass(frozen=True, slots=True)
 class AnalysisConfig:
     small_file_threshold_bytes: int
+    replication_factor: int
     project_path_level: int
     folder_capacity_bytes: int | None
     age_buckets_days: tuple[int, ...]
@@ -61,7 +62,6 @@ class AlertsConfig:
     enabled: bool
     folder_fill_percent: float
     small_files_count: int
-    project_share_percent: float
     unknown_users_count: int
 
 
@@ -98,6 +98,7 @@ class AppConfig:
         test_mode = _bool(hdfs, "test_mode")
 
         threshold_mb = _positive_number(analysis, "small_file_threshold_mb")
+        replication_factor = _positive_int(analysis, "replication_factor")
         project_level = _positive_int(analysis, "project_path_level")
         capacity_gb = _non_negative_number(analysis, "folder_capacity_gb")
         capacity_bytes = int(capacity_gb * 1024**3) if capacity_gb else None
@@ -115,6 +116,7 @@ class AppConfig:
             hdfs=HdfsConfig(root, timeout, test_mode),
             analysis=AnalysisConfig(
                 small_file_threshold_bytes=int(threshold_mb * 1024**2),
+                replication_factor=replication_factor,
                 project_path_level=project_level,
                 folder_capacity_bytes=capacity_bytes,
                 age_buckets_days=_positive_int_list(
@@ -143,9 +145,6 @@ class AppConfig:
                 ),
                 small_files_count=_positive_int(
                     alerts, "small_files_count"
-                ),
-                project_share_percent=_positive_number(
-                    alerts, "project_share_percent"
                 ),
                 unknown_users_count=_non_negative_int(
                     alerts, "unknown_users_count"

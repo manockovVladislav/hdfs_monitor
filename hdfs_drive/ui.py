@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import time
+from pathlib import PurePosixPath
 
+import pandas as pd
 import streamlit as st
 
 from .analytics import collect_snapshot
@@ -12,6 +14,10 @@ from .errors import MonitorError
 from .models import DashboardSnapshot, ProjectSummary, UserSummary
 from .theme import apply_theme
 from .utils import format_integer, format_size
+
+
+PROJECT_FILES_WARNING = 1_000
+PROJECT_FILES_CRITICAL = 5_000
 
 
 @st.cache_data(show_spinner=False)
@@ -38,6 +44,9 @@ def _render_sidebar(config: AppConfig) -> None:
         st.code(config.hdfs.root, language=None, wrap_lines=True)
         st.caption(
             f"Small file: меньше {config.analysis.small_file_threshold_mb:g} МБ"
+        )
+        st.caption(
+            f"Физический объём: репликация ×{config.analysis.replication_factor}"
         )
         st.caption(f"Автообновление: {config.display.refresh_seconds} сек.")
         st.divider()
@@ -79,7 +88,7 @@ def _render_occupancy(snapshot: DashboardSnapshot, config: AppConfig) -> None:
 
     columns = st.columns(4)
     columns[0].metric(
-        "Заполненность папки",
+        "Физический объём папки",
         size_label,
         f"{used_percent:.2f}%" if used_percent is not None else "ёмкость не задана",
         delta_color="off",
@@ -135,21 +144,38 @@ def _render_notifications(snapshot: DashboardSnapshot, config: AppConfig) -> Non
             )
         )
 
-    large_projects = [
+    critical_projects = [
         project
         for project in snapshot.projects
-        if project.share_percent >= config.alerts.project_share_percent
+        if project.all_files > PROJECT_FILES_CRITICAL
     ]
-    if large_projects:
+    warning_projects = [
+        project
+        for project in snapshot.projects
+        if PROJECT_FILES_WARNING < project.all_files <= PROJECT_FILES_CRITICAL
+    ]
+    if critical_projects:
         details = ", ".join(
-            f"{project.project} ({project.share_percent:.2f}%)"
-            for project in large_projects
+            f"{project.project} ({format_integer(project.all_files)})"
+            for project in critical_projects
+        )
+        messages.append(
+            (
+                "error",
+                f"В проектах больше {format_integer(PROJECT_FILES_CRITICAL)} файлов: "
+                f"{details}.",
+            )
+        )
+    if warning_projects:
+        details = ", ".join(
+            f"{project.project} ({format_integer(project.all_files)})"
+            for project in warning_projects
         )
         messages.append(
             (
                 "warning",
-                "Проекты превысили лимит доли папки "
-                f"{config.alerts.project_share_percent:g}%: {details}.",
+                f"В проектах больше {format_integer(PROJECT_FILES_WARNING)} файлов: "
+                f"{details}.",
             )
         )
 
@@ -185,13 +211,13 @@ def _user_rows(
             "Пользователь": user.user_name,
             "HDFS ID": user.owner_id,
             "Small files": user.small_files,
-            "Доля от общего, %": (
+            "Доля всех small files, %": (
                 user.small_files / total_small_files * 100
                 if total_small_files
                 else 0.0
             ),
             "Всего файлов": user.all_files,
-            "Объём, ГБ": user.total_bytes / 1024**3,
+            "Физический объём, ГБ": user.total_bytes / 1024**3,
         }
         for user in users
         if not needle or needle in f"{user.user_name} {user.owner_id}".casefold()
@@ -205,15 +231,32 @@ def _project_rows(
     return [
         {
             "Проект": project.project,
+            "Владелец": ", ".join(project.owner_names),
+            "HDFS ID": ", ".join(project.owner_ids),
             "Small files": project.small_files,
+            "Доля всех small files, %": project.small_share_percent,
             "Всего файлов": project.all_files,
-            "Объём, ГБ": project.total_bytes / 1024**3,
-            "Доля папки, %": project.share_percent,
-            "Пользователей": project.users,
+            "Физический объём, ГБ": project.total_bytes / 1024**3,
+            "Доля физического объёма, %": project.share_percent,
         }
         for project in projects
-        if not needle or needle in project.project.casefold()
+        if not needle
+        or needle
+        in " ".join(
+            (project.project, *project.owner_names, *project.owner_ids)
+        ).casefold()
     ]
+
+
+def _style_project_row(row: pd.Series) -> list[str]:
+    file_count = int(row["Всего файлов"])
+    if file_count > PROJECT_FILES_CRITICAL:
+        style = "background-color: #f8d7da; color: #842029"
+    elif file_count > PROJECT_FILES_WARNING:
+        style = "background-color: #fff3cd; color: #664d03"
+    else:
+        style = ""
+    return [style] * len(row)
 
 
 def _render_tables(snapshot: DashboardSnapshot, config: AppConfig) -> None:
@@ -221,7 +264,7 @@ def _render_tables(snapshot: DashboardSnapshot, config: AppConfig) -> None:
         [
             f"По пользователям · {len(snapshot.users)}",
             f"По проектам · {len(snapshot.projects)}",
-            "Возраст и расширения",
+            "Возраст файлов и расширения",
         ]
     )
     with user_tab:
@@ -238,39 +281,66 @@ def _render_tables(snapshot: DashboardSnapshot, config: AppConfig) -> None:
             height=config.display.table_height,
             column_config={
                 "Small files": st.column_config.NumberColumn(format="%d"),
-                "Доля от общего, %": st.column_config.ProgressColumn(
+                "Доля всех small files, %": st.column_config.ProgressColumn(
                     format="%.2f%%", min_value=0, max_value=100
                 ),
                 "Всего файлов": st.column_config.NumberColumn(format="%d"),
-                "Объём, ГБ": st.column_config.NumberColumn(format="%.3f"),
+                "Физический объём, ГБ": st.column_config.NumberColumn(
+                    format="%.3f"
+                ),
             },
         )
-        st.caption(f"Показано: {len(rows)}")
+        st.caption(
+            f"Показано: {len(rows)} · доля = small files пользователя / "
+            "все small files"
+        )
 
     with project_tab:
         search = st.text_input(
             "Поиск проекта",
-            placeholder="Поиск по названию проекта",
+            placeholder="Поиск по проекту, имени или HDFS ID",
             key="project_search",
         )
         rows = _project_rows(snapshot.projects, search)
+        project_columns = [
+            "Проект",
+            "Владелец",
+            "HDFS ID",
+            "Small files",
+            "Доля всех small files, %",
+            "Всего файлов",
+            "Физический объём, ГБ",
+            "Доля физического объёма, %",
+        ]
+        project_frame = pd.DataFrame(rows, columns=project_columns)
+        project_data = (
+            project_frame.style.apply(_style_project_row, axis=1)
+            if not project_frame.empty
+            else project_frame
+        )
         st.dataframe(
-            rows,
+            project_data,
             width="stretch",
             hide_index=True,
             height=config.display.table_height,
             column_config={
                 "Small files": st.column_config.NumberColumn(format="%d"),
-                "Всего файлов": st.column_config.NumberColumn(format="%d"),
-                "Объём, ГБ": st.column_config.NumberColumn(format="%.3f"),
-                "Доля папки, %": st.column_config.ProgressColumn(
+                "Доля всех small files, %": st.column_config.ProgressColumn(
                     format="%.2f%%", min_value=0, max_value=100
                 ),
-                "Пользователей": st.column_config.NumberColumn(format="%d"),
+                "Всего файлов": st.column_config.NumberColumn(format="%d"),
+                "Физический объём, ГБ": st.column_config.NumberColumn(
+                    format="%.3f"
+                ),
+                "Доля физического объёма, %": st.column_config.ProgressColumn(
+                    format="%.2f%%", min_value=0, max_value=100
+                ),
             },
         )
         st.caption(
-            f"Показано: {len(rows)} · доля рассчитана от объёма выбранной папки"
+            f"Показано: {len(rows)} · доля small files рассчитана от общего числа · "
+            f"жёлтый: > {format_integer(PROJECT_FILES_WARNING)} "
+            f"файлов · красный: > {format_integer(PROJECT_FILES_CRITICAL)} файлов"
         )
 
     with file_tab:
@@ -297,20 +367,29 @@ def _render_tables(snapshot: DashboardSnapshot, config: AppConfig) -> None:
             st.dataframe(
                 [
                     {
-                        "Возраст": item.age_range,
-                        "Файлов": item.file_count,
-                        "Small files": item.small_files,
-                        "Объём, ГБ": item.total_bytes / 1024**3,
+                        "Файл": PurePosixPath(item.path).name,
+                        "Проект": item.project,
+                        "Пользователь": item.user_name,
+                        "HDFS ID": item.owner_id,
+                        "Изменён": (
+                            item.modified_at.strftime("%d.%m.%Y %H:%M")
+                            if item.modified_at
+                            else "Дата неизвестна"
+                        ),
+                        "Возраст, дней": item.age_days,
+                        "Small file": "Да" if item.is_small else "Нет",
+                        "Физический объём, ГБ": item.total_bytes / 1024**3,
                     }
-                    for item in snapshot.ages
+                    for item in snapshot.file_ages
                 ],
                 width="stretch",
                 hide_index=True,
                 height=config.display.table_height,
                 column_config={
-                    "Файлов": st.column_config.NumberColumn(format="%d"),
-                    "Small files": st.column_config.NumberColumn(format="%d"),
-                    "Объём, ГБ": st.column_config.NumberColumn(format="%.3f"),
+                    "Возраст, дней": st.column_config.NumberColumn(format="%d"),
+                    "Физический объём, ГБ": st.column_config.NumberColumn(
+                        format="%.3f"
+                    ),
                 },
             )
 
@@ -322,7 +401,7 @@ def _render_tables(snapshot: DashboardSnapshot, config: AppConfig) -> None:
                         "Расширение": item.extension,
                         "Файлов": item.file_count,
                         "Small files": item.small_files,
-                        "Объём, ГБ": item.total_bytes / 1024**3,
+                        "Физический объём, ГБ": item.total_bytes / 1024**3,
                         "Доля объёма, %": item.share_percent,
                     }
                     for item in snapshot.extensions
@@ -333,7 +412,9 @@ def _render_tables(snapshot: DashboardSnapshot, config: AppConfig) -> None:
                 column_config={
                     "Файлов": st.column_config.NumberColumn(format="%d"),
                     "Small files": st.column_config.NumberColumn(format="%d"),
-                    "Объём, ГБ": st.column_config.NumberColumn(format="%.3f"),
+                    "Физический объём, ГБ": st.column_config.NumberColumn(
+                        format="%.3f"
+                    ),
                     "Доля объёма, %": st.column_config.ProgressColumn(
                         format="%.2f%%", min_value=0, max_value=100
                     ),
