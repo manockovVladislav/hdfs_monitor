@@ -12,7 +12,7 @@ except ModuleNotFoundError:  # pragma: no cover - ветка для Python 3.10
     import tomli as tomllib  # type: ignore[no-redef]
 
 from .errors import ConfigError
-from .utils import validate_root_path
+from .utils import is_hdfs_subpath, validate_root_path
 
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.toml"
@@ -21,6 +21,7 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.toml"
 @dataclass(frozen=True, slots=True)
 class HdfsConfig:
     root: str
+    hive_root: str
     command_timeout: int
     test_mode: bool
 
@@ -33,6 +34,7 @@ class AnalysisConfig:
     folder_capacity_bytes: int | None
     age_buckets_days: tuple[int, ...]
     extension_top_n: int
+    age_extensions_enabled: bool
 
     @property
     def small_file_threshold_mb(self) -> float:
@@ -60,7 +62,6 @@ class DisplayConfig:
 @dataclass(frozen=True, slots=True)
 class AlertsConfig:
     enabled: bool
-    folder_fill_percent: float
     small_files_count: int
     unknown_users_count: int
 
@@ -94,6 +95,9 @@ class AppConfig:
         alerts = _section(raw, "alerts")
 
         root = validate_root_path(_text(hdfs, "root"))
+        hive_root = validate_root_path(_optional_text(hdfs, "hive_root", root))
+        if not is_hdfs_subpath(hive_root, root):
+            raise ConfigError("hdfs.hive_root должен находиться внутри hdfs.root")
         timeout = _positive_int(hdfs, "command_timeout")
         test_mode = _bool(hdfs, "test_mode")
 
@@ -113,7 +117,7 @@ class AppConfig:
             raise ConfigError("display.default_theme должен быть light или dark")
 
         return cls(
-            hdfs=HdfsConfig(root, timeout, test_mode),
+            hdfs=HdfsConfig(root, hive_root, timeout, test_mode),
             analysis=AnalysisConfig(
                 small_file_threshold_bytes=int(threshold_mb * 1024**2),
                 replication_factor=replication_factor,
@@ -123,6 +127,9 @@ class AppConfig:
                     analysis, "age_buckets_days"
                 ),
                 extension_top_n=_positive_int(analysis, "extension_top_n"),
+                age_extensions_enabled=_optional_bool(
+                    analysis, "age_extensions_enabled", True
+                ),
             ),
             users=UsersConfig(
                 excel_path=excel_path,
@@ -140,9 +147,6 @@ class AppConfig:
             ),
             alerts=AlertsConfig(
                 enabled=_bool(alerts, "enabled"),
-                folder_fill_percent=_positive_number(
-                    alerts, "folder_fill_percent"
-                ),
                 small_files_count=_positive_int(
                     alerts, "small_files_count"
                 ),
@@ -170,11 +174,23 @@ def _text(section: dict[str, Any], key: str) -> str:
     return value.strip()
 
 
+def _optional_text(section: dict[str, Any], key: str, default: str) -> str:
+    if key not in section:
+        return default
+    return _text(section, key)
+
+
 def _bool(section: dict[str, Any], key: str) -> bool:
     value = section.get(key)
     if not isinstance(value, bool):
         raise ConfigError(f"Параметр {key} должен быть true или false")
     return value
+
+
+def _optional_bool(section: dict[str, Any], key: str, default: bool) -> bool:
+    if key not in section:
+        return default
+    return _bool(section, key)
 
 
 def _positive_int(section: dict[str, Any], key: str) -> int:

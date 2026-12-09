@@ -29,7 +29,7 @@ DEMO_USERS = {
 
 def collect_snapshot(config: AppConfig) -> DashboardSnapshot:
     scanner = (
-        DemoScanner(config.hdfs.root)
+        DemoScanner(config.hdfs.root, config.hdfs.hive_root)
         if config.hdfs.test_mode
         else HdfsScanner(config)
     )
@@ -38,13 +38,21 @@ def collect_snapshot(config: AppConfig) -> DashboardSnapshot:
     user_names = (
         DEMO_USERS if config.hdfs.test_mode else load_user_directory(config.users)
     )
-    return aggregate_records(scanner.scan(), config, user_names)
+    scan = scanner.scan()
+    return aggregate_records(
+        scan.records,
+        config,
+        user_names,
+        folder_size_bytes=scan.folder_size_bytes,
+    )
 
 
 def aggregate_records(
     records: list[FileRecord],
     config: AppConfig,
     user_names: dict[str, str],
+    *,
+    folder_size_bytes: int | None = None,
 ) -> DashboardSnapshot:
     threshold = config.analysis.small_file_threshold_bytes
     replication_factor = config.analysis.replication_factor
@@ -55,7 +63,12 @@ def aggregate_records(
     project_stats: dict[str, dict[str, object]] = defaultdict(
         lambda: {"small": 0, "files": 0, "bytes": 0, "users": set()}
     )
-    age_labels = _age_labels(config.analysis.age_buckets_days)
+    age_extensions_enabled = config.analysis.age_extensions_enabled
+    age_labels = (
+        _age_labels(config.analysis.age_buckets_days)
+        if age_extensions_enabled
+        else ()
+    )
     age_stats: dict[str, dict[str, int]] = {
         label: {"small": 0, "files": 0, "bytes": 0}
         for label in age_labels
@@ -91,35 +104,39 @@ def aggregate_records(
         assert isinstance(project_users, set)
         project_users.add(owner_id)
 
-        age_label = _age_label(
-            record.modified_at,
-            now,
-            config.analysis.age_buckets_days,
-            age_labels,
-        )
-        age = age_stats[age_label]
-        age["files"] += 1
-        age["bytes"] += replicated_bytes
-        age["small"] += int(is_small)
-
-        file_ages.append(
-            FileAgeDetail(
-                path=record.path,
-                project=record.project,
-                owner_id=owner_id,
-                user_name=normalized_names.get(owner_id, "Не найден в Excel"),
-                modified_at=record.modified_at,
-                age_days=_file_age_days(record.modified_at, now),
-                is_small=is_small,
-                total_bytes=replicated_bytes,
+        if age_extensions_enabled:
+            age_label = _age_label(
+                record.modified_at,
+                now,
+                config.analysis.age_buckets_days,
+                age_labels,
             )
-        )
+            age = age_stats[age_label]
+            age["files"] += 1
+            age["bytes"] += replicated_bytes
+            age["small"] += int(is_small)
 
-        extension = PurePosixPath(record.path).suffix.casefold() or "(без расширения)"
-        extension_data = extension_stats[extension]
-        extension_data["files"] += 1
-        extension_data["bytes"] += replicated_bytes
-        extension_data["small"] += int(is_small)
+            file_ages.append(
+                FileAgeDetail(
+                    path=record.path,
+                    project=record.project,
+                    owner_id=owner_id,
+                    user_name=normalized_names.get(owner_id, "Не найден в Excel"),
+                    modified_at=record.modified_at,
+                    age_days=_file_age_days(record.modified_at, now),
+                    is_small=is_small,
+                    total_bytes=replicated_bytes,
+                )
+            )
+
+            extension = (
+                PurePosixPath(record.path).suffix.casefold()
+                or "(без расширения)"
+            )
+            extension_data = extension_stats[extension]
+            extension_data["files"] += 1
+            extension_data["bytes"] += replicated_bytes
+            extension_data["small"] += int(is_small)
 
     unknown = tuple(
         sorted(owner_id for owner_id in user_stats if owner_id not in normalized_names)
@@ -177,15 +194,24 @@ def aggregate_records(
         )
         for label in age_labels
     )
-    extensions = _extension_summaries(
-        extension_stats,
-        total_bytes,
-        config.analysis.extension_top_n,
+    extensions = (
+        _extension_summaries(
+            extension_stats,
+            total_bytes,
+            config.analysis.extension_top_n,
+        )
+        if age_extensions_enabled
+        else ()
     )
     return DashboardSnapshot(
         scanned_at=datetime.now().astimezone(),
         root=config.hdfs.root,
-        total_bytes=total_bytes,
+        hive_root=config.hdfs.hive_root,
+        total_bytes=(
+            folder_size_bytes * replication_factor
+            if folder_size_bytes is not None
+            else total_bytes
+        ),
         total_files=len(records),
         small_files=small_files,
         mapped_users=sum(owner_id in normalized_names for owner_id in user_stats),
@@ -205,7 +231,11 @@ def aggregate_records(
         ),
         ages=ages,
         extensions=extensions,
-        files_without_date=age_stats["Дата неизвестна"]["files"],
+        files_without_date=(
+            age_stats["Дата неизвестна"]["files"]
+            if age_extensions_enabled
+            else 0
+        ),
     )
 
 

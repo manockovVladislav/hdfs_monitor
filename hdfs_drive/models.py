@@ -69,6 +69,7 @@ class ExtensionSummary:
 class DashboardSnapshot:
     scanned_at: datetime
     root: str
+    hive_root: str
     total_bytes: int
     total_files: int
     small_files: int

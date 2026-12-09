@@ -42,6 +42,9 @@ def _render_sidebar(config: AppConfig) -> None:
 
         st.caption("КОНТРОЛИРУЕМАЯ ПАПКА")
         st.code(config.hdfs.root, language=None, wrap_lines=True)
+        if config.hdfs.hive_root != config.hdfs.root:
+            st.caption("КАТАЛОГ HIVE-ТАБЛИЦ")
+            st.code(config.hdfs.hive_root, language=None, wrap_lines=True)
         st.caption(
             f"Small file: меньше {config.analysis.small_file_threshold_mb:g} МБ"
         )
@@ -111,10 +114,6 @@ def _render_occupancy(snapshot: DashboardSnapshot, config: AppConfig) -> None:
                 f"Использовано {used_percent:.2f}% настроенной ёмкости папки"
             ),
         )
-        if used_percent > 100:
-            st.warning(
-                "Занятый объём превышает folder_capacity_gb из config.toml."
-            )
 
 
 def _render_notifications(snapshot: DashboardSnapshot, config: AppConfig) -> None:
@@ -122,19 +121,6 @@ def _render_notifications(snapshot: DashboardSnapshot, config: AppConfig) -> Non
         return
 
     messages: list[tuple[str, str]] = []
-    capacity = config.analysis.folder_capacity_bytes
-    if capacity:
-        fill_percent = snapshot.total_bytes / capacity * 100
-        if fill_percent >= config.alerts.folder_fill_percent:
-            severity = "error" if fill_percent >= 100 else "warning"
-            messages.append(
-                (
-                    severity,
-                    f"Заполненность папки {fill_percent:.2f}% — лимит "
-                    f"{config.alerts.folder_fill_percent:g}%.",
-                )
-            )
-
     if snapshot.small_files >= config.alerts.small_files_count:
         messages.append(
             (
@@ -260,13 +246,14 @@ def _style_project_row(row: pd.Series) -> list[str]:
 
 
 def _render_tables(snapshot: DashboardSnapshot, config: AppConfig) -> None:
-    user_tab, project_tab, file_tab = st.tabs(
-        [
-            f"По пользователям · {len(snapshot.users)}",
-            f"По проектам · {len(snapshot.projects)}",
-            "Возраст файлов и расширения",
-        ]
-    )
+    tab_names = [
+        f"По пользователям · {len(snapshot.users)}",
+        f"По проектам · {len(snapshot.projects)}",
+    ]
+    if config.analysis.age_extensions_enabled:
+        tab_names.append("Возраст файлов и расширения")
+    tabs = st.tabs(tab_names)
+    user_tab, project_tab = tabs[:2]
     with user_tab:
         search = st.text_input(
             "Поиск пользователя",
@@ -343,6 +330,10 @@ def _render_tables(snapshot: DashboardSnapshot, config: AppConfig) -> None:
             f"файлов · красный: > {format_integer(PROJECT_FILES_CRITICAL)} файлов"
         )
 
+    if not config.analysis.age_extensions_enabled:
+        return
+
+    file_tab = tabs[2]
     with file_tab:
         oldest = snapshot.ages[-2]
         metric_columns = st.columns(3)
@@ -441,7 +432,7 @@ def _render_dashboard(config: AppConfig) -> None:
     st.title(config.display.page_title)
     st.caption(
         f"Последнее сканирование: {snapshot.scanned_at:%d.%m.%Y %H:%M:%S %Z} · "
-        f"корень: {snapshot.root}"
+        f"общая папка: {snapshot.root} · Hive: {snapshot.hive_root}"
     )
     _render_occupancy(snapshot, config)
     _render_notifications(snapshot, config)

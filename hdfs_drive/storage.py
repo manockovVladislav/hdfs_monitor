@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import posixpath
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import PurePosixPath
 from typing import Protocol
@@ -11,40 +12,57 @@ from urllib.parse import urlsplit
 from .client import HdfsClient
 from .config import AppConfig
 from .models import FileRecord
+from .utils import is_hdfs_subpath
+
+
+@dataclass(frozen=True, slots=True)
+class StorageScan:
+    records: list[FileRecord]
+    folder_size_bytes: int
 
 
 class FileScanner(Protocol):
     root: str
 
     def is_available(self) -> bool: ...
-    def scan(self) -> list[FileRecord]: ...
+    def scan(self) -> StorageScan: ...
 
 
 class HdfsScanner:
     def __init__(self, config: AppConfig, client: HdfsClient | None = None) -> None:
         self.root = config.hdfs.root
+        self.hive_root = config.hdfs.hive_root
         self.project_path_level = config.analysis.project_path_level
+        self.read_modified_at = config.analysis.age_extensions_enabled
         self.client = client or HdfsClient(config.hdfs.command_timeout)
 
     def is_available(self) -> bool:
-        return self.client.exists(self.root)
+        return self.client.exists(self.root) and (
+            self.hive_root == self.root or self.client.exists(self.hive_root)
+        )
 
-    def scan(self) -> list[FileRecord]:
-        return parse_hdfs_listing(
-            self.client.list_recursive(self.root),
-            self.root,
-            self.project_path_level,
+    def scan(self) -> StorageScan:
+        output = self.client.list_recursive(self.hive_root)
+        return StorageScan(
+            records=parse_hdfs_listing(
+                output,
+                self.hive_root,
+                self.project_path_level,
+                parse_modified_at=self.read_modified_at,
+            ),
+            folder_size_bytes=self.client.folder_size(self.root),
         )
 
 
 class DemoScanner:
-    def __init__(self, root: str) -> None:
+    def __init__(self, root: str, hive_root: str) -> None:
         self.root = root
+        self.hive_root = hive_root
 
     def is_available(self) -> bool:
         return True
 
-    def scan(self) -> list[FileRecord]:
+    def scan(self) -> StorageScan:
         now = datetime.now()
         gib = 1024**3
         mib = 1024**2
@@ -60,7 +78,7 @@ class DemoScanner:
             for index, size in enumerate(sizes, start=1):
                 records.append(
                     FileRecord(
-                        path=f"{self.root}/{project}/part-{owner}-{index:05d}.parquet",
+                        path=f"{self.hive_root}/{project}/part-{owner}-{index:05d}.parquet",
                         owner_id=owner,
                         project=project,
                         size_bytes=size,
@@ -68,10 +86,16 @@ class DemoScanner:
                         - timedelta(days=(index * 17 + len(project) * 11) % 520),
                     )
                 )
-        return records
+        return StorageScan(records, sum(item.size_bytes for item in records))
 
 
-def parse_hdfs_listing(output: str, root: str, project_path_level: int) -> list[FileRecord]:
+def parse_hdfs_listing(
+    output: str,
+    root: str,
+    project_path_level: int,
+    *,
+    parse_modified_at: bool = True,
+) -> list[FileRecord]:
     records: list[FileRecord] = []
     for line in output.splitlines():
         parts = line.split(maxsplit=7)
@@ -82,13 +106,19 @@ def parse_hdfs_listing(output: str, root: str, project_path_level: int) -> list[
         except ValueError:
             continue
         remote_path = parts[7]
+        if not is_hdfs_subpath(remote_path, root):
+            continue
         records.append(
             FileRecord(
                 path=remote_path,
                 owner_id=parts[2].strip(),
                 project=_project_from_path(remote_path, root, project_path_level),
                 size_bytes=max(size, 0),
-                modified_at=_parse_modified(parts[5], parts[6]),
+                modified_at=(
+                    _parse_modified(parts[5], parts[6])
+                    if parse_modified_at
+                    else None
+                ),
             )
         )
     return records

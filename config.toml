@@ -2,6 +2,9 @@
 
 [hdfs]
 root = "hdfs://arnsdpsbx/user/team/my_team/u_team"
+# Вложенный каталог Hive-таблиц. Аналитика по проектам и пользователям строится по нему.
+# Объём верхней карточки считается по hdfs.root. Пути могут совпадать.
+hive_root = "hdfs://arnsdpsbx/user/team/my_team/u_team"
 command_timeout = 300
 # true — встроенные демонстрационные данные, false — реальный HDFS и Excel.
 test_mode = true
@@ -11,7 +14,7 @@ test_mode = true
 small_file_threshold_mb = 128
 # Физический объём учитывает две HDFS-реплики каждого файла.
 replication_factor = 2
-# 1 = имя проекта — первый каталог непосредственно под hdfs.root.
+# 1 = имя проекта — первый каталог непосредственно под hdfs.hive_root.
 project_path_level = 1
 # 0 = ёмкость не задана: показывается только занятый объём без общего процента.
 folder_capacity_gb = 1000
@@ -19,6 +22,8 @@ folder_capacity_gb = 1000
 age_buckets_days = [30, 90, 180, 365]
 # Количество наиболее частых расширений в таблице; остальные попадут в «Другие».
 extension_top_n = 15
+# false — полностью не считать и не показывать возраст/расширения (безопасно для боевого контура).
+age_extensions_enabled = false
 
 [users]
 excel_path = "data/users.xlsx"
@@ -38,8 +43,7 @@ table_height = 520
 [alerts]
 # Только графические сообщения внутри интерфейса.
 enabled = true
-folder_fill_percent = 85
-# Общее допустимое количество small files во всей контролируемой папке.
+# Общее допустимое количество small files в каталоге hdfs.hive_root.
 small_files_count = 100000
 # 0 — предупреждать при появлении хотя бы одного ID, которого нет в Excel.
 unknown_users_count = 0

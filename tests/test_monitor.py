@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -26,8 +27,9 @@ def load_config() -> AppConfig:
 
 
 class FakeClient:
-    def __init__(self, output: str = "") -> None:
+    def __init__(self, output: str = "", folder_size: int = 0) -> None:
         self.output = output
+        self.size = folder_size
         self.calls: list[tuple[str, str]] = []
 
     def exists(self, path: str) -> bool:
@@ -37,6 +39,10 @@ class FakeClient:
     def list_recursive(self, path: str) -> str:
         self.calls.append(("list_recursive", path))
         return self.output
+
+    def folder_size(self, path: str) -> int:
+        self.calls.append(("folder_size", path))
+        return self.size
 
 
 class HdfsReadOnlyTests(unittest.TestCase):
@@ -52,10 +58,47 @@ class HdfsReadOnlyTests(unittest.TestCase):
         client = FakeClient()
         scanner = HdfsScanner(config, client)  # type: ignore[arg-type]
         self.assertTrue(scanner.is_available())
-        self.assertEqual(scanner.scan(), [])
+        scan = scanner.scan()
+        self.assertEqual(scan.records, [])
+        self.assertEqual(scan.folder_size_bytes, 0)
         self.assertEqual(
             client.calls,
-            [("exists", config.hdfs.root), ("list_recursive", config.hdfs.root)],
+            [
+                ("exists", config.hdfs.root),
+                ("list_recursive", config.hdfs.hive_root),
+                ("folder_size", config.hdfs.root),
+            ],
+        )
+
+    def test_scanner_uses_common_folder_for_size_and_hive_for_listing(self) -> None:
+        config = load_config()
+        common_root = "hdfs://cluster/team/common"
+        hive_root = f"{common_root}/hive"
+        config = replace(
+            config,
+            hdfs=replace(config.hdfs, root=common_root, hive_root=hive_root),
+        )
+        output = (
+            f"-rw-r--r--   2 u001 group 42 2026-12-01 12:01 "
+            f"{hive_root}/alpha/a.csv"
+        )
+        client = FakeClient(output, folder_size=1_000)
+        scanner = HdfsScanner(config, client)  # type: ignore[arg-type]
+
+        self.assertTrue(scanner.is_available())
+        scan = scanner.scan()
+
+        self.assertEqual(scan.folder_size_bytes, 1_000)
+        self.assertEqual(len(scan.records), 1)
+        self.assertEqual(scan.records[0].project, "alpha")
+        self.assertEqual(
+            client.calls,
+            [
+                ("exists", common_root),
+                ("exists", hive_root),
+                ("list_recursive", hive_root),
+                ("folder_size", common_root),
+            ],
         )
 
 
@@ -105,6 +148,10 @@ class AnalyticsTests(unittest.TestCase):
 
     def test_aggregates_file_age_and_extensions(self) -> None:
         config = load_config()
+        config = replace(
+            config,
+            analysis=replace(config.analysis, age_extensions_enabled=True),
+        )
         records = [
             FileRecord(
                 f"{ROOT}/alpha/old.csv",
@@ -140,6 +187,46 @@ class AnalyticsTests(unittest.TestCase):
             {item.extension for item in result.extensions},
             {".csv", ".parquet", "(без расширения)"},
         )
+
+    def test_skips_age_and_extension_work_when_disabled(self) -> None:
+        config = load_config()
+        self.assertFalse(config.analysis.age_extensions_enabled)
+        records = [
+            FileRecord(
+                f"{ROOT}/alpha/a.csv",
+                "u001",
+                "alpha",
+                10,
+                datetime.now() - timedelta(days=400),
+            )
+        ]
+
+        result = aggregate_records(records, config, {"u001": "Анна"})
+
+        self.assertEqual(result.file_ages, ())
+        self.assertEqual(result.ages, ())
+        self.assertEqual(result.extensions, ())
+        self.assertEqual(result.files_without_date, 0)
+
+    def test_common_folder_size_does_not_change_hive_project_shares(self) -> None:
+        config = load_config()
+        records = [
+            FileRecord(f"{ROOT}/alpha/a", "u001", "alpha", 10),
+            FileRecord(f"{ROOT}/beta/b", "u001", "beta", 30),
+        ]
+
+        result = aggregate_records(
+            records,
+            config,
+            {"u001": "Анна"},
+            folder_size_bytes=1_000,
+        )
+
+        self.assertEqual(result.total_bytes, 2_000)
+        alpha = next(item for item in result.projects if item.project == "alpha")
+        beta = next(item for item in result.projects if item.project == "beta")
+        self.assertAlmostEqual(alpha.share_percent, 25.0)
+        self.assertAlmostEqual(beta.share_percent, 75.0)
 
 
 class UiTableTests(unittest.TestCase):
